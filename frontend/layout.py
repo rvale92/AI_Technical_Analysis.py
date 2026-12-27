@@ -52,38 +52,36 @@ DASHBOARD_CSS = """
 .st-key-market_chart { background: #0f172a; padding: .55rem .72rem .15rem; gap: .45rem; }
 .st-key-market_chart h3 { padding: .2rem 0; }
 .st-key-market_chart [data-testid="stHorizontalBlock"] { align-items: center; gap: .5rem; }
-.st-key-market_navigation [data-testid="stHorizontalBlock"],
 .st-key-market_presets [data-testid="stHorizontalBlock"] { gap: .5rem; }
-.st-key-market_navigation [class*="st-key-market_route_"] { gap: .25rem; }
 .st-key-market_navigation [data-testid="stPageLink-NavLink"] { border-radius: .65rem;
-  color: #e0f2fe; font-weight: 650; min-height: 2.75rem; }
+  background: #0f172a; border: 1px solid #25334a; color: #e0f2fe;
+  font-weight: 650; min-height: 2.75rem; padding-inline: .7rem; }
+.st-key-market_navigation [data-testid="stPageLink-NavLink"]:hover { border-color: #38bdf8; }
 .st-key-market_navigation [data-testid="stPageLink-NavLink"]:focus-visible {
   outline: 2px solid #38bdf8; outline-offset: -2px; }
+.market-facts { margin: 0; padding: 0; border-block: 1px solid #25334a; }
+.market-facts > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: .5rem; padding: .38rem .2rem; overflow-wrap: anywhere; }
+.market-facts > div + div { border-top: 1px solid #25334a; }
+.market-facts dt { font-weight: 650; }
+.market-facts dd { margin: 0; text-align: right; }
+.market-facts .market-note { display: block; font-weight: 400; }
 @media (max-width: 640px) {
   .stMainBlockContainer { padding: 3.25rem .8rem 2rem; }
-  .stMainBlockContainer > [data-testid="stVerticalBlock"] { gap: .6rem; }
+  .stMainBlockContainer > [data-testid="stVerticalBlock"] { gap: .5rem; }
+  .stMainBlockContainer h1 { font-size: clamp(1.4rem, 6vw, 1.75rem); line-height: 1.15; }
+  .market-hero { padding: .75rem; }
   .market-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
   .market-kpi { padding: .5rem .62rem; border-radius: 16px; }
   .market-spark { width: 2.3rem; }
-  .st-key-market_chart { padding: .38rem .48rem .12rem; }
+  .st-key-market_chart { padding: .32rem .45rem .12rem; gap: .28rem; }
   .st-key-market_chart h3 { font-size: 1rem; }
   .st-key-market_chart [data-testid="stHorizontalBlock"] {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
   .st-key-market_chart [data-testid="stColumn"] { width: auto; min-width: 0; }
-  .st-key-market_navigation [data-testid="stHorizontalBlock"] {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; }
   .st-key-market_presets [data-testid="stHorizontalBlock"] {
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.5fr); gap: .3rem; }
-  .st-key-market_navigation [data-testid="stColumn"],
   .st-key-market_presets [data-testid="stColumn"] { width: auto; min-width: 0; }
-  .st-key-market_navigation [data-testid="stVerticalBlockBorderWrapper"]:has(> [class*="st-key-market_route_"]) {
-    padding: .2rem; }
-  .st-key-market_navigation [data-testid="stPageLink"],
-  .st-key-market_navigation [data-testid="stPageLink"] * { min-width: 0; max-width: 100%; }
-  .st-key-market_navigation [data-testid="stPageLink-NavLink"] { width: 100%; padding: .25rem; }
-  .st-key-market_navigation [data-testid="stPageLink-NavLink"] p {
-    font-size: .75rem; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
-  .st-key-market_navigation [data-testid="stCaptionContainer"] { display: none; }
   .st-key-market_presets button { min-height: 2.75rem; padding-inline: .15rem; }
   .st-key-market_presets button p { font-size: .73rem; }
 }
@@ -339,9 +337,27 @@ def render_kpis(summary, frame):
     st.html(f'<section aria-label="Market metrics" class="market-kpis">{cards}</section>')
 
 
+def render_facts(label, rows):
+    """Render plain-text label/value/note triples without a wide table or a card grid."""
+    facts = []
+    for term, value, note in rows:
+        detail = f'<span class="market-note">{escape(note)}</span>' if note else ''
+        facts.append(f'<div><dt>{escape(term)}{detail}</dt><dd>{escape(value)}</dd></div>')
+    st.html(f'<dl class="market-facts" aria-label="{escape(label)}">{"".join(facts)}</dl>')
+
+
 def render_scenario(summary):
-    st.subheader('Scenario / invalidation — not a guaranteed forecast')
-    st.json(summary['scenario'])
+    scenario = summary['scenario']
+    st.markdown('**Descriptive only · not a guaranteed forecast**')
+    bands = ((label, scenario[key]) for label, key in (
+        ('Lower reference (−1 ATR)', 'reference_lower_1atr'),
+        ('Upper reference (+1 ATR)', 'reference_upper_1atr'),
+    ))
+    render_facts('Reference levels', [(label, f'{value:,.2f}' if value is not None else 'Unavailable', '')
+                                      for label, value in bands]
+                 + [('Confidence', 'Not calibrated', '')])
+    st.markdown('**Invalidation**')
+    st.markdown(scenario['invalidation'])
     st.caption('Educational research only. Keep daytrade/core sleeves separate. Gaps may exceed stops; tax lots and wash-sale effects require separate review.')
 
 

@@ -1,16 +1,14 @@
-from html import escape
-
 import plotly.graph_objects as go
 import streamlit as st
 
 from backend.ml_predictor import MLPredictor
-from frontend.layout import DOWN, UP, load_context, render_chart, render_kpis, setup_page
+from frontend.layout import DOWN, UP, load_context, render_chart, render_facts, render_kpis, setup_page
 
 
 SCENARIO_LABELS = {
-    'upside': ('Upside', 'market-up'),
-    'downside': ('Downside', 'market-down'),
-    'within_volatility_band': ('Within volatility band', ''),
+    'upside': 'Upside',
+    'downside': 'Downside',
+    'within_volatility_band': 'Within volatility band',
 }
 FEATURE_LABELS = {
     'log_return': 'Latest log return',
@@ -22,7 +20,7 @@ FEATURE_LABELS = {
 
 
 def scenario_name(key):
-    return SCENARIO_LABELS.get(key, ('No scenario', ''))[0]
+    return SCENARIO_LABELS.get(key, 'No scenario')
 
 
 def feature_value(feature, value):
@@ -38,24 +36,16 @@ def render_model_summary(result):
     compared = accuracy is not None and baseline is not None
     shortfall = baseline - accuracy if accuracy is not None and baseline is not None else None
     trails = shortfall is not None and shortfall > 0
-    scenario, accent = SCENARIO_LABELS.get(result['scenario'], ('No scenario', ''))
+    scenario = scenario_name(result['scenario'])
     horizon = result['horizon_bars']
-    cards = (
-        ('Predicted scenario', scenario, 'Closest fitted class, not a price target', accent, True),
-        ('Confidence / calibration', 'Uncalibrated research only', 'No estimated probability', '', False),
+    render_facts('Model summary', (
+        ('Predicted scenario', scenario, 'Closest fitted class, not a price target'),
+        ('Confidence / calibration', 'Uncalibrated research only', 'No estimated probability'),
         ('Out-of-sample accuracy', f'{accuracy:.1%} vs {baseline:.1%}' if compared else 'Unavailable',
-         f'Model vs majority · {validation["test_samples"]} bars' if compared else 'No completed validation folds',
-         'market-down' if trails else '', False),
-        ('Horizon', f'{horizon} {"bar" if horizon == 1 else "bars"}', 'Not calendar days', '', False),
-    )
-    html = []
-    for label, value, note, color, is_badge in cards:
-        value_class = 'market-chip' if is_badge else 'market-value'
-        html.append(f'<div class="market-kpi"><div class="market-label">{escape(label)}</div>'
-                    f'<div><span class="{value_class} {color}">{escape(value)}</span></div>'
-                    f'<div class="market-note">{escape(note)}</div></div>')
-    st.html('<section aria-label="Model summary" class="market-kpis">' + ''.join(html) + '</section>')
-    if shortfall is not None and shortfall > 0:
+         f'Model vs majority · {validation["test_samples"]} bars' if compared else 'No completed validation folds'),
+        ('Horizon', f'{horizon} {"bar" if horizon == 1 else "bars"}', 'Not calendar days'),
+    ))
+    if shortfall is not None and trails:
         st.caption(f'Below the majority baseline by {shortfall * 100:.1f} percentage points in walk-forward validation.')
     return trails
 
@@ -129,8 +119,8 @@ if st.button('Run local walk-forward research', type='primary'):
     result['source'] = summary['source']
     trails = render_model_summary(result)
     render_explanation(result, trails)
-    for label, key in (('Invalidation', 'invalidation'), ('Limitations', 'limitations')):
-        with st.container(border=True):
+    with st.container(border=True):
+        for label, key in (('Invalidation', 'invalidation'), ('Limitations', 'limitations')):
             st.markdown(f'**{label}**\n\n' + '\n'.join(f'- {item}' for item in result[key]))
 
 with st.expander('Market context', expanded=result is None):
@@ -138,4 +128,4 @@ with st.expander('Market context', expanded=result is None):
     render_chart(frame)
 if result is not None:
     with st.expander('Raw model output (JSON)', expanded=False):
-        st.json(result)
+        st.json(result, expanded=False)

@@ -123,7 +123,7 @@ Nothing is transmitted, staged, or executed.
   No calibration, hyperparameter search, or financial performance claims.
 - Legacy strategy page had summed rather than compounded returns, drawdown from
   the asset rather than strategy equity, no costs, and misleading RSI flags.
-  Replaced it with a scenario worksheet instead of retaining false performance.
+  Replaced it with descriptive scenario checks, now under Home's **Reference bands and invalidation**.
 
 Remaining research plan: point-in-time data/universe and corporate-action tests;
 exchange calendars/completed-bar checks; nonoverlapping evaluation and a frozen
@@ -132,8 +132,9 @@ barrier labels with explicit both-barriers-hit handling. No broker integration.
 
 ## UI
 
-Supported launch: `streamlit run Home.py` from repository root. Home and all three
-pages default to Yahoo Finance for market bars. Switch the sidebar to **Offline CSV
+Supported launch: `streamlit run Home.py` from repository root. Home and **Scenario research**
+are the two views. RSI, MACD, and the deterministic snapshot are under Home's **Market indicators and snapshot**.
+Both views default to Yahoo Finance for market bars. Switch the sidebar to **Offline CSV
 upload** to prevent market requests. The dashboard labels the source, last bar's UTC
 timestamp, and (for Yahoo) fetch time. Feed delay is not verified. Yahoo OHLC is
 adjusted, and the latest bar may be incomplete. Provider errors fall back only to
