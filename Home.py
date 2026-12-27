@@ -10,8 +10,8 @@ pages = (
     ('pages/3_📊_Market_Metrics.py', 'Market observations', 'Inspect momentum and data provenance'),
 )
 with st.container(key='market_navigation'):
-    for column, (page, label, description) in zip(st.columns(3), pages):
-        with column.container(border=True):
+    for index, (column, (page, label, description)) in enumerate(zip(st.columns(3), pages)):
+        with column.container(key=f'market_route_{index}', border=True):
             st.page_link(page, label=label)
             st.caption(description)
 

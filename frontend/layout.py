@@ -3,6 +3,8 @@ import csv
 from datetime import datetime, timezone
 from html import escape
 import logging
+from math import isfinite
+from urllib.parse import quote
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -18,34 +20,72 @@ LIVE_PERIODS = {'1d': '6mo', '1h': '1mo', '15m': '5d', '5m': '5d', '1wk': '2y'}
 
 DASHBOARD_CSS = """
 <style>
-.stMainBlockContainer { max-width: 88rem; padding-top: 2.4rem; }
-.market-hero { padding: clamp(1rem, 3vw, 2rem); margin-bottom: .55rem;
-  border: 1px solid #26394c; border-radius: 1rem;
-  background: linear-gradient(120deg, #15263b, #102c32 110%); }
-.market-hero h1 { padding: .18rem 0 .4rem; margin: 0; font-size: clamp(1.8rem, 5vw, 3rem); }
-.market-hero p, .market-note { margin: 0; color: #a1b0c5; font-size: .88rem; }
-.market-kicker, .market-label { color: #a1b0c5; font-size: .72rem;
-  font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
-.market-kicker { color: #55d8b7; }
-.market-status { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem;
-  border-bottom: 1px solid #26394c; padding: .1rem 0 .65rem; }
-.market-symbol { font-weight: 700; color: #e5edf7; overflow-wrap: anywhere; }
-.market-chip { border-radius: 999px; border: 1px solid #345263; background: #112835;
-  color: #d1f4eb; padding: .2rem .6rem; font-size: .75rem; font-weight: 650; }
-.market-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; }
-.market-kpi { min-width: 0; border: 1px solid #26394c; border-radius: .7rem;
-  background: #111d2c; padding: .75rem .85rem; }
-.market-value { color: #f0f5fb; font-size: clamp(1.15rem, 3vw, 1.65rem); font-weight: 650;
-  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stMainBlockContainer { max-width: 84rem; padding-top: 3.6rem; font-variant-numeric: tabular-nums; }
+.stMainBlockContainer > [data-testid="stVerticalBlock"] { gap: .8rem; }
+.stMainBlockContainer h1, .stMainBlockContainer h2, .stMainBlockContainer h3 { letter-spacing: -.025em; }
+.market-hero, .market-kpi, .st-key-market_chart {
+  border: 1px solid #25334a; border-radius: 18px; }
+.market-hero { padding: clamp(.9rem, 2vw, 1.4rem);
+  background: radial-gradient(ellipse at 95% 0%, #153750, transparent 65%),
+              linear-gradient(135deg, #111d33, #0b1424); }
+.market-hero h1 { padding: .14rem 0 .3rem; margin: 0; line-height: 1.15;
+  font-size: clamp(1.65rem, 4vw, 2.65rem); }
+.market-hero p, .market-note { margin: 0; color: #aab9cf; font-size: .83rem; line-height: 1.4; }
+.market-kicker, .market-label { color: #aab9cf; font-size: .69rem;
+  font-weight: 650; letter-spacing: .075em; text-transform: uppercase; }
+.market-kicker { color: #7dd3fc; }
+.market-status { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
+.market-symbol { font-weight: 700; color: #f1f5f9; overflow-wrap: anywhere; }
+.market-chip { border-radius: 999px; border: 1px solid #274458; background: #102334;
+  color: #bae6fd; padding: .12rem .5rem; font-size: .73rem; font-weight: 650; }
+.market-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
+.market-kpi { min-width: 0; position: relative; padding: .68rem .78rem;
+  background: radial-gradient(ellipse at 100% 0%, #15283e, transparent 80%), #0f172a; }
+.market-kpi-heading { display: flex; align-items: center; justify-content: space-between;
+  gap: .25rem; min-height: 1.45rem; }
+.market-value { color: #f1f5f9; font-size: clamp(1.12rem, 2.5vw, 1.65rem); font-weight: 700;
+  font-variant-numeric: tabular-nums; line-height: 1.2; overflow-wrap: anywhere; }
 .market-up { color: #49dba1; } .market-down { color: #ff788a; }
-.market-kpi .market-note { font-size: .76rem; }
-@media (max-width: 700px) {
-  .stMainBlockContainer { padding-top: 2rem; }
-  .market-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .st-key-market_presets [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
-  .st-key-market_presets [data-testid="stColumn"] { flex: 0 0 calc(33.3% - .7rem); min-width: 5rem; }
-  .st-key-market_navigation [data-testid="stHorizontalBlock"] { flex-direction: column; }
-  .st-key-market_navigation [data-testid="stColumn"] { width: 100%; flex: auto; }
+.market-kpi .market-note { font-size: .73rem; margin-top: .22rem; overflow-wrap: anywhere; }
+.market-spark { width: 3.3rem; height: 1.35rem; flex-shrink: 0; }
+.market-ring { width: 1.45rem; height: 1.45rem; flex-shrink: 0; }
+.st-key-market_chart { background: #0f172a; padding: .55rem .72rem .15rem; gap: .45rem; }
+.st-key-market_chart h3 { padding: .2rem 0; }
+.st-key-market_chart [data-testid="stHorizontalBlock"] { align-items: center; gap: .5rem; }
+.st-key-market_navigation [data-testid="stHorizontalBlock"],
+.st-key-market_presets [data-testid="stHorizontalBlock"] { gap: .5rem; }
+.st-key-market_navigation [class*="st-key-market_route_"] { gap: .25rem; }
+.st-key-market_navigation [data-testid="stPageLink-NavLink"] { border-radius: .65rem;
+  color: #e0f2fe; font-weight: 650; min-height: 2.75rem; }
+.st-key-market_navigation [data-testid="stPageLink-NavLink"]:focus-visible {
+  outline: 2px solid #38bdf8; outline-offset: -2px; }
+@media (max-width: 640px) {
+  .stMainBlockContainer { padding: 3.25rem .8rem 2rem; }
+  .stMainBlockContainer > [data-testid="stVerticalBlock"] { gap: .6rem; }
+  .market-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+  .market-kpi { padding: .5rem .62rem; border-radius: 16px; }
+  .market-spark { width: 2.3rem; }
+  .st-key-market_chart { padding: .38rem .48rem .12rem; }
+  .st-key-market_chart h3 { font-size: 1rem; }
+  .st-key-market_chart [data-testid="stHorizontalBlock"] {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+  .st-key-market_chart [data-testid="stColumn"] { width: auto; min-width: 0; }
+  .st-key-market_navigation [data-testid="stHorizontalBlock"] {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; }
+  .st-key-market_presets [data-testid="stHorizontalBlock"] {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.5fr); gap: .3rem; }
+  .st-key-market_navigation [data-testid="stColumn"],
+  .st-key-market_presets [data-testid="stColumn"] { width: auto; min-width: 0; }
+  .st-key-market_navigation [data-testid="stVerticalBlockBorderWrapper"]:has(> [class*="st-key-market_route_"]) {
+    padding: .2rem; }
+  .st-key-market_navigation [data-testid="stPageLink"],
+  .st-key-market_navigation [data-testid="stPageLink"] * { min-width: 0; max-width: 100%; }
+  .st-key-market_navigation [data-testid="stPageLink-NavLink"] { width: 100%; padding: .25rem; }
+  .st-key-market_navigation [data-testid="stPageLink-NavLink"] p {
+    font-size: .75rem; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
+  .st-key-market_navigation [data-testid="stCaptionContainer"] { display: none; }
+  .st-key-market_presets button { min-height: 2.75rem; padding-inline: .15rem; }
+  .st-key-market_presets button p { font-size: .73rem; }
 }
 </style>
 """
@@ -212,8 +252,16 @@ def load_context():
 
 
 def render_chart(frame):
-    st.subheader('Price & volume')
-    overlays = st.multiselect('Chart overlays', ['SMA20', 'SMA50', 'EMA20', 'Bollinger Bands'], default=['SMA20'])
+    with st.container(key='market_chart'):
+        heading, controls = st.columns([2, 1])
+        heading.subheader('Price & volume')
+        overlays = controls.multiselect('Chart overlays', ['SMA20', 'SMA50', 'EMA20', 'Bollinger Bands'],
+                                        default=['SMA20'])
+        fig = _price_figure(frame, overlays)
+        st.plotly_chart(fig, use_container_width=True, config={'displaylogo': False, 'scrollZoom': False})
+
+
+def _price_figure(frame, overlays):
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=.04, row_heights=[.8, .2])
     fig.add_trace(go.Candlestick(x=frame.index, open=frame['Open'], high=frame['High'],
                                 low=frame['Low'], close=frame['Close'], name='OHLC',
@@ -227,9 +275,43 @@ def render_chart(frame):
     volume_colors = [UP if close >= opened else DOWN for close, opened in zip(frame['Close'], frame['Open'])]
     fig.add_trace(go.Bar(x=frame.index, y=frame['Volume'], name='Volume', marker_color=volume_colors,
                          opacity=.57), row=2, col=1)
-    fig.update_layout(height=515, autosize=True, xaxis_rangeslider_visible=False,
-                      margin={'l': 4, 'r': 6, 't': 12, 'b': 6}, legend={'orientation': 'h'})
-    st.plotly_chart(fig, use_container_width=True, config={'displaylogo': False, 'scrollZoom': False})
+    fig.update_layout(height=400, autosize=True, xaxis_rangeslider_visible=False,
+                      paper_bgcolor='#0F172A', plot_bgcolor='#0B1324', font={'color': '#CBD5E1'},
+                      margin={'l': 4, 'r': 8, 't': 8, 'b': 4}, legend={'orientation': 'h'})
+    fig.update_xaxes(gridcolor='#1D2B40', zerolinecolor='#25334A', automargin=True)
+    fig.update_yaxes(gridcolor='#1D2B40', zerolinecolor='#25334A', automargin=True)
+    return fig
+
+
+def _kpi_graphic(class_name, svg):
+    # Streamlit 1.46 sanitizes inline SVG out of st.html. Use a local image
+    # URI for this fixed SVG markup with numeric data; no network asset needed.
+    return f'<img class="{class_name}" alt="" src="data:image/svg+xml,{quote(svg, safe="")}">'
+
+
+def _sparkline(series):
+    """Decorative trace of recent bars only; omit if there is no usable series."""
+    values = [float(value) for value in series.iloc[-24:]]
+    if len(values) < 2 or not all(map(isfinite, values)):
+        return ''
+    low, high = min(values), max(values)
+    scaled = [(value - low) / (high - low) for value in values] if high > low else [.5] * len(values)
+    points = ' '.join(
+        f'{1 + i * 62 / (len(values) - 1):.2f},{19 - 16 * value:.2f}' for i, value in enumerate(scaled)
+    )
+    return _kpi_graphic('market-spark', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 22">'
+                        f'<polyline points="{points}" fill="none" stroke="#7DD3FC" stroke-width="1.6" '
+                        'stroke-linecap="round" stroke-linejoin="round"/></svg>')
+
+
+def _rsi_ring(rsi):
+    """Decorative 0–100 RSI gauge; never fills for an unavailable value."""
+    if rsi is None or not isfinite(rsi):
+        return ''
+    return _kpi_graphic('market-ring', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+                        'fill="none" stroke-width="2.5"><circle cx="12" cy="12" r="9" stroke="#334155"/>'
+                        '<circle cx="12" cy="12" r="9" pathLength="100" stroke="#7DD3FC" '
+                        f'stroke-dasharray="{max(0, min(rsi, 100)):.2f} 100" transform="rotate(-90 12 12)"/></svg>')
 
 
 def render_kpis(summary, frame):
@@ -240,16 +322,20 @@ def render_kpis(summary, frame):
     trend = ('SMA20 warming up' if sma is None else 'Above SMA20' if latest['Close'] > sma else
              'Below SMA20' if latest['Close'] < sma else 'At SMA20')
     values = [
-        ('Price', f"{latest['Close']:,.2f}", f"{escape(summary['ticker'])} · Latest bar close", ''),
+        ('Price', f"{latest['Close']:,.2f}", f"{escape(summary['ticker'])} · Latest bar close", '',
+         _sparkline(frame['Close'])),
         ('Change', f'{change:+.2f}%' if change is not None else '—', 'Vs. previous bar',
-         'market-up' if change and change > 0 else 'market-down' if change and change < 0 else ''),
-        ('Volume', f"{latest['Volume']:,.0f}", 'Latest bar', ''),
+         'market-up' if change and change > 0 else 'market-down' if change and change < 0 else '', ''),
+        ('Volume', f"{latest['Volume']:,.0f}", 'Latest bar', '', _sparkline(frame['Volume'])),
         ('RSI · 14 bars', f'{rsi:.1f}' if rsi is not None else '—', trend,
-         'market-up' if trend == 'Above SMA20' else 'market-down' if trend == 'Below SMA20' else ''),
+         'market-up' if trend == 'Above SMA20' else 'market-down' if trend == 'Below SMA20' else '',
+         _rsi_ring(rsi)),
     ]
-    cards = ''.join(f'<div class="market-kpi"><div class="market-label">{label}</div>'
+    cards = ''.join('<div class="market-kpi"><div class="market-kpi-heading">'
+                    f'<div class="market-label">{label}</div>{graphic}</div>'
                     f'<div class="market-value {accent}">{value}</div>'
-                    f'<div class="market-note">{note}</div></div>' for label, value, note, accent in values)
+                    f'<div class="market-note">{note}</div></div>'
+                    for label, value, note, accent, graphic in values)
     st.html(f'<section aria-label="Market metrics" class="market-kpis">{cards}</section>')
 
 

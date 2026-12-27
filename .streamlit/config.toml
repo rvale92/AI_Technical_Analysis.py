@@ -13,20 +13,20 @@ serverAddress = "localhost"
 # Native theme tokens; requires Streamlit >=1.46. No class-hash CSS.
 [theme]
 base = "dark"
-primaryColor = "#55D8B7"
-backgroundColor = "#0C1522"
-secondaryBackgroundColor = "#162436"
-textColor = "#E5EDF7"
+primaryColor = "#38BDF8"
+backgroundColor = "#070B14"
+secondaryBackgroundColor = "#0F172A"
+textColor = "#F1F5F9"
 font = "sans serif"
-baseRadius = "0.65rem"
-borderColor = "#2E4055"
+baseRadius = "0.75rem"
+borderColor = "#25334A"
 showWidgetBorder = true
 
 [theme.sidebar]
-primaryColor = "#55D8B7"
-backgroundColor = "#101B29"
-secondaryBackgroundColor = "#1B2C40"
-textColor = "#D5E0EC"
+primaryColor = "#38BDF8"
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#070B14"
+textColor = "#F1F5F9"
 font = "sans serif"
 
 [client]
