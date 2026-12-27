@@ -10,6 +10,7 @@ from backend.data_loader import DataLoader
 from backend.indicators import indicator_records
 
 FEATURES = ('log_return', 'distance_sma_atr', 'range_atr', 'volume_z', 'volatility20')
+SCENARIOS = {-1: 'downside', 0: 'within_volatility_band', 1: 'upside'}
 
 
 def _records(data):
@@ -56,9 +57,43 @@ class _Centroids:
     def transform(self, row):
         return [(v-m)/s for v, m, s in zip(row, self.means, self.scales)]
 
-    def predict(self, row):
+    def squared_differences(self, row):
         values = self.transform(row)
-        return min(self.centers, key=lambda label: sum((v-c)**2 for v, c in zip(values, self.centers[label])))
+        return {label: [(v - c)**2 for v, c in zip(values, center)]
+                for label, center in self.centers.items()}
+
+    def predict(self, row):
+        differences = self.squared_differences(row)
+        return min(differences, key=lambda label: sum(differences[label]))
+
+    def explain(self, row):
+        """Describe the final fit's geometry, not a probability or causal effect."""
+        differences = self.squared_differences(row)
+        totals = {label: sum(parts) for label, parts in differences.items()}
+        ranked = sorted(totals, key=totals.__getitem__)
+        winner = ranked[0]
+        runner_up = ranked[1] if len(ranked) > 1 else None
+        gaps = self.transform(row)
+        comparisons = []
+        for i, feature in enumerate(FEATURES):
+            center = self.centers[winner][i]
+            comparisons.append({
+                'feature': feature, 'current': row[i],
+                'winning_centroid': center * self.scales[i] + self.means[i],
+                'standardized_delta': gaps[i] - center,
+                'squared_distance_contribution': differences[winner][i],
+                'advantage_vs_runner_up': (differences[runner_up][i] - differences[winner][i]
+                                           if runner_up is not None else None),
+            })
+        return {
+            'metric': 'squared_euclidean_on_standardized_features',
+            'closest': SCENARIOS[winner],
+            'runner_up': SCENARIOS[runner_up] if runner_up is not None else None,
+            'distance_margin': totals[runner_up] - totals[winner] if runner_up is not None else None,
+            'centroid_distances': {SCENARIOS[label]: totals[label] for label in ranked},
+            'unobserved_classes': [name for label, name in SCENARIOS.items() if label not in totals],
+            'feature_comparison': comparisons,
+        }
 
 
 class MLPredictor:
@@ -95,10 +130,11 @@ class MLPredictor:
                           'test_first_index': test[0], 'test_last_index': test[-1],
                           'accuracy': mean(a == b for a, b in zip(pred, truth))})
         known = [i for i, label in enumerate(labels) if label is not None]
-        scenario = None
+        scenario = explanation = None
         if len(known) >= 60 and features[-1] is not None:
             model = _Centroids().fit([features[i] for i in known], [labels[i] for i in known])
-            scenario = {-1: 'downside', 0: 'within_volatility_band', 1: 'upside'}[model.predict(features[-1])]
+            explanation = model.explain(features[-1])
+            scenario = explanation['closest']
         return {'schema_version': 1, 'model': 'deterministic_nearest_centroid_research_baseline',
                 'timestamp': rows[-1]['Timestamp'], 'horizon_bars': horizon,
                 'features': list(FEATURES), 'adjustment': adjustment,
@@ -109,7 +145,8 @@ class MLPredictor:
                                'folds': folds, 'test_samples': len(actuals),
                                'accuracy': mean(a == b for a, b in zip(predictions, actuals)) if actuals else None,
                                'majority_baseline_accuracy': mean(a == b for a, b in zip(baselines, actuals)) if actuals else None},
-                'scenario': scenario, 'confidence': 'uncalibrated_research_only' if scenario else 'insufficient_data',
+                'scenario': scenario, 'explainability': explanation,
+                'confidence': 'uncalibrated_research_only' if scenario else 'insufficient_data',
                 'invalidation': ['Stale/incomplete data or unknown corporate-action adjustments.',
                                  'Regime shift, liquidity deterioration, or costs exceeding assumptions.'],
                 'limitations': ['No price targets, orders, expected profit, or calibrated probabilities.',

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from backend.data_loader import DataLoader
 from backend.indicators import indicator_records
-from backend.ml_predictor import MLPredictor, stationary_features, label_rows
+from backend.ml_predictor import FEATURES, SCENARIOS, MLPredictor, _Centroids, stationary_features, label_rows
 from backend.risk import portfolio_drift, position_size
 from scripts.analyst_snapshot import snapshot
 
@@ -107,9 +107,48 @@ class OfflineTests(unittest.TestCase):
         json.dumps(out,allow_nan=False)
         self.assertAlmostEqual(out['friction']['round_trip_fraction'],.0017)
 
+    def test_explanation_matches_final_fit_and_feature_distances(self):
+        rows = fixture()
+        result = MLPredictor().predict(rows)
+        details = result['explainability']
+        self.assertEqual(details['closest'], result['scenario'])
+        self.assertEqual(details['metric'], 'squared_euclidean_on_standardized_features')
+        distances = details['centroid_distances']
+        self.assertGreaterEqual(len(distances), 2)
+        self.assertEqual(min(distances, key=distances.get), details['closest'])
+        self.assertAlmostEqual(distances[details['runner_up']] - distances[details['closest']],
+                               details['distance_margin'])
+        features = stationary_features(rows)
+        labels = label_rows(rows, features, 5, .0017)
+        winner = next(k for k, v in SCENARIOS.items() if v == result['scenario'])
+        class_rows = [row for row, label in zip(features, labels) if label == winner]
+        self.assertEqual([item['feature'] for item in details['feature_comparison']], list(FEATURES))
+        for i, item in enumerate(details['feature_comparison']):
+            self.assertEqual(item['current'], features[-1][i])
+            self.assertAlmostEqual(item['winning_centroid'], sum(row[i] for row in class_rows) / len(class_rows))
+            self.assertAlmostEqual(item['standardized_delta']**2, item['squared_distance_contribution'])
+        self.assertAlmostEqual(sum(x['squared_distance_contribution'] for x in details['feature_comparison']),
+                               distances[details['closest']])
+        self.assertAlmostEqual(sum(x['advantage_vs_runner_up'] for x in details['feature_comparison']),
+                               details['distance_margin'])
+
+    def test_centroid_explanation_on_tie_or_single_class(self):
+        left, right, midpoint = [0.0]*5, [2.0]*5, [1.0]*5
+        model = _Centroids().fit([left, right], [-1, 1])
+        tied = model.explain(midpoint)
+        self.assertEqual(tied['closest'], SCENARIOS[model.predict(midpoint)])
+        self.assertEqual(tied['runner_up'], 'upside')
+        self.assertEqual(tied['distance_margin'], 0)
+        self.assertEqual(tied['unobserved_classes'], ['within_volatility_band'])
+        single = _Centroids().fit([left, right], [0, 0]).explain(midpoint)
+        self.assertIsNone(single['runner_up'])
+        self.assertIsNone(single['distance_margin'])
+        self.assertTrue(all(x['advantage_vs_runner_up'] is None for x in single['feature_comparison']))
+
     def test_insufficient_model_data(self):
         out=MLPredictor().predict(fixture(30))
         self.assertIsNone(out['scenario'])
+        self.assertIsNone(out['explainability'])
         self.assertIsNone(out['validation']['accuracy'])
         with self.assertRaises(ValueError): MLPredictor().predict(fixture(),0)
         with self.assertRaises(ValueError): MLPredictor().predict(fixture(),fees_bps=-1)
