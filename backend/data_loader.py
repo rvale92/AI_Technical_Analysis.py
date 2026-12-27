@@ -1,10 +1,29 @@
 """Validated market and CSV inputs; network is opt-in for callers."""
 import csv
 import math
+import re
 from datetime import datetime, timezone
 from backend.indicators import indicator_records
 
 OHLCV = ('Open', 'High', 'Low', 'Close', 'Volume')
+
+
+class NoMarketBars(ValueError):
+    """The provider returned no usable history for this ticker and interval."""
+
+
+def normalize_ticker(value):
+    """Normalize one ticker token without guessing or rewriting Yahoo aliases."""
+    symbol = value.strip().upper()
+    if not symbol:
+        raise ValueError('Enter a ticker or choose a preset.')
+    if not re.fullmatch(r'[A-Z0-9.^=_-]+', symbol) or not re.search(r'[A-Z0-9]', symbol):
+        raise ValueError('Enter one ticker, such as AAPL, BTC-USD, GC=F or EURUSD=X.')
+    return symbol
+
+
+def market_cache_key(mode, symbol, interval):
+    return mode, normalize_ticker(symbol), interval
 
 
 def parse_timestamp(value):
@@ -59,16 +78,24 @@ class DataLoader:
     def get_market_data(symbol, period='1y', interval='1d', max_retries=3, *, allow_network=False):
         if not allow_network:
             raise RuntimeError('Network disabled: supply a local OHLCV CSV')
+        symbol = normalize_ticker(symbol)
         import yfinance as yf
-        symbol = symbol.upper()
-        if symbol in ('BTC', 'ETH'):
-            symbol += '-USD'
-        data = yf.Ticker(symbol).history(period=period, interval=interval,
-                                         auto_adjust=True, actions=True, prepost=False, timeout=8)
-        if data.empty:
-            raise ValueError('Provider returned no data; no synthetic fallback')
-        rows = [{'Timestamp': stamp.isoformat(), **{k: row[k] for k in OHLCV}} for stamp, row in data.iterrows()]
-        result = DataLoader.to_frame(DataLoader.validate_rows(rows))
+        from yfinance.exceptions import YFTickerMissingError
+
+        try:
+            data = yf.Ticker(symbol).history(period=period, interval=interval,
+                                             auto_adjust=True, actions=True, prepost=False,
+                                             timeout=8, raise_errors=True)
+        except YFTickerMissingError as exc:
+            raise NoMarketBars(f'No OHLCV bars returned for {symbol}') from exc
+        if data is None or data.empty or not all(k in data.columns for k in OHLCV):
+            raise NoMarketBars(f'No OHLCV bars returned for {symbol}')
+        try:
+            rows = [{'Timestamp': stamp.isoformat(), **{k: row[k] for k in OHLCV}}
+                    for stamp, row in data.iterrows()]
+            result = DataLoader.to_frame(DataLoader.validate_rows(rows))
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise NoMarketBars(f'No OHLCV bars returned for {symbol}') from exc
         result.attrs.update(source='yfinance', adjustment='provider_auto_adjusted',
                             delay='unknown_not_verified_realtime', interval=interval)
         return result

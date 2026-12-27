@@ -65,7 +65,7 @@ def render_explanation(result, trails):
     with st.container(border=True):
         if details is None:
             st.markdown('**Why there is no scenario**')
-            st.write('The latest bar lacks usable features or there are too few labeled bars for the final fit.')
+            st.write('Insufficient bars or usable indicators for this ticker and horizon. Try a longer history or a shorter horizon.')
         else:
             name = scenario_name(details['closest'])
             st.markdown(f'**Why it chose {name}**')
@@ -119,10 +119,14 @@ with st.expander('Validation assumptions', expanded=False):
     slip = cols[1].number_input('Slippage per side (bps)', min_value=0.0, value=5.0)
     fees = cols[2].number_input('Fees per side (bps)', min_value=0.0, value=1.0)
 
+# Keep results local to the button run; changing data, symbol or interval discards them.
 result = None
 if st.button('Run local walk-forward research', type='primary'):
     result = MLPredictor().predict(rows, horizon, spread_bps=spread, slippage_bps=slip,
                                    fees_bps=fees, adjustment=adjustment)
+    result['ticker'] = summary['ticker']
+    result['timeframe'] = summary['timeframe']
+    result['source'] = summary['source']
     trails = render_model_summary(result)
     render_explanation(result, trails)
     for label, key in (('Invalidation', 'invalidation'), ('Limitations', 'limitations')):

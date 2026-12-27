@@ -3,18 +3,17 @@ import csv
 from datetime import datetime, timezone
 from html import escape
 import logging
-import re
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-from backend.data_loader import DataLoader
+from backend.data_loader import DataLoader, NoMarketBars, market_cache_key
 from scripts.analyst_snapshot import INTERVALS, snapshot
 
 UP, DOWN = '#49dba1', '#ff788a'
 LIVE, OFFLINE = 'Live (yfinance)', 'Offline CSV upload'
-PRESETS = ('SPY', 'QQQ', 'AAPL', 'NVDA', 'BTC-USD', 'Custom')
+PRESETS = ('SPY', 'QQQ', 'AAPL', 'NVDA', 'BTC-USD')
 LIVE_PERIODS = {'1d': '6mo', '1h': '1mo', '15m': '5d', '5m': '5d', '1wk': '2y'}
 
 DASHBOARD_CSS = """
@@ -30,6 +29,7 @@ DASHBOARD_CSS = """
 .market-kicker { color: #55d8b7; }
 .market-status { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem;
   border-bottom: 1px solid #26394c; padding: .1rem 0 .65rem; }
+.market-symbol { font-weight: 700; color: #e5edf7; overflow-wrap: anywhere; }
 .market-chip { border-radius: 999px; border: 1px solid #345263; background: #112835;
   color: #d1f4eb; padding: .2rem .6rem; font-size: .75rem; font-weight: 650; }
 .market-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; }
@@ -42,6 +42,8 @@ DASHBOARD_CSS = """
 @media (max-width: 700px) {
   .stMainBlockContainer { padding-top: 2rem; }
   .market-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .st-key-market_presets [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
+  .st-key-market_presets [data-testid="stColumn"] { flex: 0 0 calc(33.3% - .7rem); min-width: 5rem; }
   .st-key-market_navigation [data-testid="stHorizontalBlock"] { flex-direction: column; }
   .st-key-market_navigation [data-testid="stColumn"] { width: 100%; flex: auto; }
 }
@@ -52,6 +54,7 @@ DASHBOARD_CSS = """
 def setup_page(title='Analyst terminal', *, hero=False):
     st.set_page_config(page_title=title, page_icon='📈', layout='wide')
     st.html(DASHBOARD_CSS)
+    st.session_state.market_page = title
     if hero:
         st.html(f'<header class="market-hero"><div class="market-kicker">Market workspace</div>'
                 f'<h1>{escape(title)}</h1><p>Charts, market context and scenarios · read-only research</p></header>')
@@ -65,60 +68,117 @@ def setup_sidebar():
 
 
 @st.cache_data(ttl=120, max_entries=32, show_spinner=False)
-def _yahoo_bars(symbol, timeframe):
+def _yahoo_bars(key):
+    mode, symbol, timeframe = key
+    if mode != LIVE:
+        raise ValueError('Yahoo Finance is only available in Live mode')
     frame = DataLoader.get_market_data(symbol, period=LIVE_PERIODS[timeframe],
                                        interval=timeframe, allow_network=True)
+    if frame is None or frame.empty:
+        raise NoMarketBars(f'No OHLCV bars returned for {symbol}')
     return frame, datetime.now(timezone.utc)
 
 
-def _source_selection():
-    # A widget key disappears when switching pages; keep a separate persistent mode.
-    st.session_state.setdefault('market_source', LIVE)
-    st.session_state.setdefault('_market_source', st.session_state.market_source)
-    return st.sidebar.radio('Data source', (LIVE, OFFLINE), key='_market_source',
-                            on_change=_remember_source)
+def _widget_key(name):
+    return f'_{name}:{st.session_state.market_page}'
 
 
-def _remember_source():
-    st.session_state.market_source = st.session_state._market_source
+def _remember_choice(name, key):
+    st.session_state[name] = st.session_state[key]
 
 
-def _live_input(symbol, timeframe):
+def _choice(widget, label, options, name, **kwargs):
+    # Persistent keys are independent of Streamlit's page-scoped widget keys.
+    state = st.session_state
+    state.setdefault(name, options[0])
+    key = _widget_key(name)
+    state.setdefault(key, state[name])
+    widget(label, options, key=key, on_change=_remember_choice, args=(name, key), **kwargs)
+    return state[name]
+
+
+def _select_preset(symbol):
+    state = st.session_state
+    state.market_preset = symbol
+    state.market_custom = state[_widget_key('market_custom')] = ''
+
+
+def _custom_changed():
+    state = st.session_state
+    state.market_custom = state[_widget_key('market_custom')]
+    state.market_preset = None
+
+
+def _symbol_input():
+    state = st.session_state
+    state.setdefault('market_preset', PRESETS[0])
+    state.setdefault('market_custom', '')
+    custom_key = _widget_key('market_custom')
+    state.setdefault(custom_key, state.market_custom)
+    with st.container(key='market_presets'):
+        st.caption('Quick picks')
+        for col, symbol in zip(st.columns(len(PRESETS)), PRESETS):
+            selected = state.market_preset == symbol and not state.market_custom.strip()
+            col.button(symbol, key=f'pick:{symbol}', type='primary' if selected else 'secondary',
+                       use_container_width=True, on_click=_select_preset, args=(symbol,))
+    st.text_input('Custom ticker', key=custom_key, on_change=_custom_changed,
+                  placeholder='AAPL, BTC-USD, GC=F, EURUSD=X …')
+    custom = state.market_custom
+    # A submitted blank custom value clears the preset so it cannot trigger a fetch.
+    return custom if custom.strip() else state.market_preset or ''
+
+
+def _live_input(key):
+    _, symbol, _ = key
     if st.sidebar.button('Refresh Yahoo data', use_container_width=True):
-        _yahoo_bars.clear(symbol, timeframe)
+        _yahoo_bars.clear(key)
     try:
-        frame, fetched = _yahoo_bars(symbol, timeframe)
+        frame, fetched = _yahoo_bars(key)
+    except NoMarketBars:
+        st.session_state.get('market_fallback', {}).pop(key, None)
+        st.caption(f'No OHLCV bars returned for {symbol}. Retry or switch to Offline CSV upload.')
+        st.stop()
     except Exception as exc:
         logging.getLogger(__name__).warning('Yahoo fetch failed (%s)', type(exc).__name__)
-        last = st.session_state.get('last_yahoo_result')
-        if last is None or last[:2] != (symbol, timeframe):
-            st.caption('Yahoo Finance returned no usable data. Check the symbol, retry, or switch to Offline CSV upload.')
+        last = st.session_state.get('market_fallback', {}).get(key)
+        if last is None:
+            st.caption(f'No OHLCV bars returned for {symbol}. Retry or switch to Offline CSV upload.')
             st.stop()
         st.caption('Yahoo Finance unavailable. Showing the last successful result from this session, not a new quote.')
-        return last[2], last[3], 'Last successful Yahoo Finance result'
-    st.session_state.last_yahoo_result = (symbol, timeframe, frame, fetched)
+        return last[0], last[1], 'Last successful Yahoo Finance result'
+    # Keep a bounded, one-entry fallback, scoped by mode, ticker and interval.
+    st.session_state.market_fallback = {key: (frame, fetched)}
     return frame, fetched, 'Yahoo Finance · yfinance'
 
 
 def load_context():
     setup_sidebar()
-    source = _source_selection()
-    symbol_col, bar_col = st.columns([2, 1])
+    source = _choice(st.sidebar.radio, 'Data source', (LIVE, OFFLINE), 'market_source')
+    ticker = _symbol_input()
+    intervals = tuple(LIVE_PERIODS) if source == LIVE else ('1d', *[i for i in INTERVALS if i != '1d'])
+    interval_key = 'market_live_interval' if source == LIVE else 'market_csv_interval'
+    timeframe = _choice(st.sidebar.selectbox, 'Bar interval', intervals, interval_key,
+                        format_func=str.upper)
+    st.session_state.market_context = None
+    st.session_state.active_ticker = None
+    try:
+        key = market_cache_key(source, ticker, timeframe)
+    except ValueError as exc:
+        st.caption(str(exc))
+        st.stop()
+    _, symbol, _ = key
+    st.session_state.market_context = key
+    st.session_state.active_ticker = symbol
+    st.html(f'<div class="market-status"><span class="market-symbol">{escape(symbol)}</span>'
+            f'<span class="market-note">{escape(timeframe.upper())} bars</span></div>')
     if source == LIVE:
-        preset = symbol_col.selectbox('Ticker', PRESETS)
-        symbol = preset if preset != 'Custom' else symbol_col.text_input('Yahoo ticker', placeholder='e.g. MSFT').strip().upper()
-        timeframe = bar_col.selectbox('Bar interval', tuple(LIVE_PERIODS), format_func=str.upper)
-        if not re.fullmatch(r'[A-Z0-9^][A-Z0-9.^=\-]{0,24}', symbol):
-            st.caption('Enter a valid Yahoo Finance ticker to load market data.')
-            st.stop()
-        raw, fetched, source_label = _live_input(symbol, timeframe)
+        raw, fetched, source_label = _live_input(key)
         adjustment = raw.attrs['adjustment']
         rows = [{'Timestamp': stamp.isoformat(), **bar} for stamp, bar in zip(raw.index, raw.to_dict('records'))]
         details = f'Fetched {fetched:%Y-%m-%d %H:%M:%S} UTC · Feed delay unverified · Adjusted OHLC; latest bar may be incomplete'
     else:
-        symbol = symbol_col.text_input('CSV symbol (user-declared)', 'AAPL').strip().upper()
-        timeframe = bar_col.selectbox('CSV bar interval', ('1d', *[i for i in INTERVALS if i != '1d']))
-        upload = st.sidebar.file_uploader('Read-only OHLCV CSV', type=['csv'])
+        upload = st.sidebar.file_uploader(f'Read-only OHLCV CSV for {symbol}', type=['csv'],
+                                          key=f'csv:{source}:{symbol}:{timeframe}')
         adjustment = st.sidebar.selectbox('Price adjustment', ['unknown', 'raw', 'split_adjusted', 'total_return_adjusted'])
         st.sidebar.caption('Timestamp with UTC offset, Open, High, Low, Close, Volume. No market requests in this mode.')
         if upload is None:
@@ -146,7 +206,7 @@ def load_context():
     age_hours = summary['freshness']['age_seconds'] / 3600
     details += f' · Bar timestamp age {age_hours:.1f}h (not feed delay)'
     st.html(f'<div class="market-status"><span class="market-chip">{escape(source_label)}</span>'
-            f'<span class="market-note">{escape(symbol)} · {escape(timeframe)} · Last bar {bar_time}</span></div>')
+            f'<span class="market-note">Last bar {bar_time}</span></div>')
     st.caption(details)
     return rows, DataLoader.get_technical_indicators(raw), summary, adjustment
 
@@ -180,7 +240,7 @@ def render_kpis(summary, frame):
     trend = ('SMA20 warming up' if sma is None else 'Above SMA20' if latest['Close'] > sma else
              'Below SMA20' if latest['Close'] < sma else 'At SMA20')
     values = [
-        ('Price', f"{latest['Close']:,.2f}", 'Latest bar close', ''),
+        ('Price', f"{latest['Close']:,.2f}", f"{escape(summary['ticker'])} · Latest bar close", ''),
         ('Change', f'{change:+.2f}%' if change is not None else '—', 'Vs. previous bar',
          'market-up' if change and change > 0 else 'market-down' if change and change < 0 else ''),
         ('Volume', f"{latest['Volume']:,.0f}", 'Latest bar', ''),

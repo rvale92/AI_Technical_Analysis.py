@@ -2,6 +2,7 @@
 import csv
 import hashlib
 import io
+from importlib.util import find_spec
 import json
 import math
 import os
@@ -11,9 +12,9 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from backend.data_loader import DataLoader
+from backend.data_loader import DataLoader, NoMarketBars, market_cache_key, normalize_ticker
 from backend.indicators import indicator_records
 from backend.ml_predictor import FEATURES, SCENARIOS, MLPredictor, _Centroids, stationary_features, label_rows
 from backend.risk import portfolio_drift, position_size
@@ -65,6 +66,44 @@ class OfflineTests(unittest.TestCase):
     def test_no_implicit_network(self):
         with self.assertRaisesRegex(RuntimeError, 'Network disabled'):
             DataLoader.get_market_data('TEST_ONLY')
+
+    def test_ticker_normalization(self):
+        for raw, expected in [(' spy ', 'SPY'), (' btc-usd ', 'BTC-USD'), ('gc=f', 'GC=F'),
+                              (' eurusd=x ', 'EURUSD=X'), ('^gspc', '^GSPC'), ('7203.t', '7203.T')]:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_ticker(raw), expected)
+
+    def test_market_cache_key_scopes_mode_ticker_interval(self):
+        cached = {market_cache_key('live', ' gc=f ', '1d'): 'gold bars'}
+        self.assertEqual(cached[market_cache_key('live', 'GC=F', '1d')], 'gold bars')
+        for mode, symbol, interval in [('offline', 'GC=F', '1d'), ('live', 'EURUSD=X', '1d'),
+                                       ('live', 'GC=F', '1h')]:
+            self.assertNotIn(market_cache_key(mode, symbol, interval), cached)
+
+    def test_missing_or_invalid_ticker_never_calls_provider(self):
+        provider = Mock()
+        with patch.dict(sys.modules, {'yfinance': provider}):
+            for raw in ('', ' \t ', 'TWO TICKERS', 'BTC/USD', '<script>', '==='):
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    DataLoader.get_market_data(raw, allow_network=True)
+        provider.Ticker.assert_not_called()
+
+    def test_empty_or_delisted_yahoo_response(self):
+        class MissingTicker(Exception):
+            pass
+
+        provider = Mock()
+        errors = Mock(YFTickerMissingError=MissingTicker)
+        with patch.dict(sys.modules, {'yfinance': provider, 'yfinance.exceptions': errors}):
+            provider.Ticker.return_value.history.return_value = Mock(empty=True)
+            with self.assertRaisesRegex(NoMarketBars, 'No OHLCV bars returned for GC=F'):
+                DataLoader.get_market_data(' gc=f ', allow_network=True)
+            provider.Ticker.assert_called_once_with('GC=F')
+            provider.Ticker.return_value.history.side_effect = MissingTicker
+            with self.assertRaisesRegex(NoMarketBars, 'No OHLCV bars returned for BTC'):
+                DataLoader.get_market_data('btc', allow_network=True)
+            # No implicit aliasing to BTC-USD for a user-entered symbol.
+            provider.Ticker.assert_called_with('BTC')
 
     def test_prefix_invariance(self):
         rows = fixture()
@@ -186,6 +225,69 @@ class OfflineTests(unittest.TestCase):
                 self.assertEqual(json.loads(output.getvalue())['source'],'synthetic_test_fixture')
             with patch.object(sys,'argv',args+['--output',str(p)]), patch('sys.stderr',new_callable=io.StringIO):
                 self.assertEqual(cli.main(),2)
+
+
+@unittest.skipUnless(all(find_spec(p) for p in ('streamlit', 'pandas', 'plotly')), 'UI extras not installed')
+class MarketPageTests(unittest.TestCase):
+    def test_custom_symbol_survives_navigation_and_clears_scenario(self):
+        from streamlit.testing.v1 import AppTest
+        from frontend.layout import LIVE, OFFLINE, _yahoo_bars
+
+        _yahoo_bars.clear()
+        self.addCleanup(_yahoo_bars.clear)
+        app = AppTest.from_file(str(ROOT / 'Home.py'))
+        page = next((ROOT / 'pages').glob('*ML_Predictions.py')).relative_to(ROOT)
+
+        def fake_bars(symbol, **kwargs):
+            if symbol == 'EMPTY':
+                return DataLoader.to_frame(fixture(1)).iloc[:0]
+            frame = DataLoader.to_frame(fixture(220 if kwargs['interval'] == '1d' else 12))
+            frame.attrs['adjustment'] = 'provider_auto_adjusted'
+            return frame
+
+        with patch.object(DataLoader, 'get_market_data', side_effect=fake_bars) as provider:
+            app.run()
+            next(x for x in app.text_input if x.label == 'Custom ticker').set_value(' gc=f ').run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state.active_ticker, 'GC=F')
+            self.assertEqual(app.session_state.market_context, (LIVE, 'GC=F', '1d'))
+            provider.reset_mock()
+            app.radio[0].set_value(OFFLINE).run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.get('plotly_chart'))
+            self.assertEqual(app.session_state.market_context, (OFFLINE, 'GC=F', '1d'))
+            provider.assert_not_called()
+            app.radio[0].set_value(LIVE).run()
+            self.assertFalse(app.exception)
+            provider.assert_not_called()  # The matching live TTL entry can be reused.
+            app.switch_page(str(page)).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state.active_ticker, 'GC=F')
+            self.assertEqual(next(x for x in app.text_input if x.label == 'Custom ticker').value, ' gc=f ')
+            next(b for b in app.button if b.label == 'Run local walk-forward research').click().run()
+            self.assertFalse(app.exception)
+            self.assertIn('GC=F', str(app.json[0].value))
+            next(x for x in app.selectbox if x.label == 'Bar interval').set_value('1h').run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.json)
+            self.assertEqual(app.session_state.market_context, (LIVE, 'GC=F', '1h'))
+            next(b for b in app.button if b.label == 'Run local walk-forward research').click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any('Why there is no scenario' in x.value for x in app.markdown))
+            next(x for x in app.text_input if x.label == 'Custom ticker').set_value(' EMPTY ').run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.get('plotly_chart'))
+            self.assertTrue(any('No OHLCV bars returned for EMPTY' in x.value for x in app.caption))
+            provider.reset_mock()
+            next(x for x in app.text_input if x.label == 'Custom ticker').set_value('   ').run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any('Enter a ticker' in x.value for x in app.caption))
+            self.assertIsNone(app.session_state.active_ticker)
+            provider.assert_not_called()
+            app.button(key='pick:BTC-USD').click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state.active_ticker, 'BTC-USD')
+            self.assertEqual(next(x for x in app.text_input if x.label == 'Custom ticker').value, '')
 
 
 if __name__ == '__main__':
