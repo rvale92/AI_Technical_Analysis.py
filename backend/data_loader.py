@@ -1,4 +1,4 @@
-"""Explicit offline inputs; no fabricated fallback and no implicit network."""
+"""Validated market and CSV inputs; network is opt-in for callers."""
 import csv
 import math
 from datetime import datetime, timezone
@@ -64,7 +64,7 @@ class DataLoader:
         if symbol in ('BTC', 'ETH'):
             symbol += '-USD'
         data = yf.Ticker(symbol).history(period=period, interval=interval,
-                                         auto_adjust=True, actions=True, prepost=False)
+                                         auto_adjust=True, actions=True, prepost=False, timeout=8)
         if data.empty:
             raise ValueError('Provider returned no data; no synthetic fallback')
         rows = [{'Timestamp': stamp.isoformat(), **{k: row[k] for k in OHLCV}} for stamp, row in data.iterrows()]

@@ -101,7 +101,8 @@ Nothing is transmitted, staged, or executed.
   was not simply unadjusted downloads. Provenance was missing, fallback schemas
   differed, and failed downloads generated synthetic prices. Synthetic fallback
   is removed; online fetching now requires explicit `allow_network=True` and is
-  NOT used by the wrapper/UI. Corporate-action reconstruction remains deferred.
+  only used by the UI in Live mode, not by the CSV wrapper. Corporate-action
+  reconstruction remains deferred.
 - Old indicator warm-up used backward-fill (future information); old RSI mapped
   zero losses incorrectly. Warm-up stays null and rising/flat RSI is explicit.
 - Old MinMaxScaler fit all rows before random splitting. New research baseline
@@ -132,12 +133,13 @@ barrier labels with explicit both-barriers-hit handling. No broker integration.
 ## UI
 
 Supported launch: `streamlit run Home.py` from repository root. Home and all three
-pages share offline CSV loading, a symbol/timeframe/delay strip, dominant candle
-and volume subplots, overlay toggles, compact KPIs, and scenario/invalidation text.
-`frontend/app.py` is a compatibility entry point into the same offline layout.
-Theme palette/font/radius/sidebar live in `.streamlit/config.toml`, no CSS selectors.
-Native radius/sidebar options target Streamlit >=1.46; package resolution and
-rendering remain UNVERIFIED because UI dependencies are absent offline.
+pages default to Yahoo Finance for market bars. Switch the sidebar to **Offline CSV
+upload** to prevent market requests. The dashboard labels the source, last bar's UTC
+timestamp, and (for Yahoo) fetch time. Feed delay is not verified. Yahoo OHLC is
+adjusted, and the latest bar may be incomplete. Provider errors fall back only to
+matching bars already fetched in the same session; otherwise use a CSV or retry.
+The theme uses native Streamlit tokens plus scoped dashboard CSS. No model API
+calls or order execution are involved.
 Old alternate root/src demo applications and Prophet components are not supported
 entry points for this integration; they were not comprehensively migrated.
 

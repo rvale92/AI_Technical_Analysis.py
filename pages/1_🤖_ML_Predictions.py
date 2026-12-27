@@ -5,7 +5,7 @@ from frontend.layout import setup_page, load_context, render_chart, render_kpis
 setup_page('Scenario research')
 rows, frame, summary, adjustment = load_context()
 render_chart(frame)
-render_kpis(summary)
+render_kpis(summary, frame)
 st.caption('Volatility-scaled directional labels; no future price path. All computation is local.')
 with st.expander('Validation assumptions', expanded=True):
     horizon = st.slider('Horizon in bars (not calendar days)', 1, 30, 5)

@@ -1,7 +1,20 @@
-from frontend.layout import setup_page, load_context, render_chart, render_kpis, render_scenario
+import streamlit as st
+from frontend.layout import setup_page, load_context, render_chart, render_kpis
 
-setup_page()
-rows, frame, summary, adjustment = load_context()
+
+setup_page('Analyst terminal', hero=True)
+
+pages = (
+    ('pages/1_🤖_ML_Predictions.py', 'Scenario research', 'Walk-forward signals and assumptions'),
+    ('pages/2_📈_Trading_Strategies.py', 'Scenario worksheet', 'Review risk and invalidation'),
+    ('pages/3_📊_Market_Metrics.py', 'Market observations', 'Inspect momentum and data provenance'),
+)
+with st.container(key='market_navigation'):
+    for column, (page, label, description) in zip(st.columns(3), pages):
+        with column.container(border=True):
+            st.page_link(page, label=label)
+            st.caption(description)
+
+_, frame, summary, _ = load_context()
+render_kpis(summary, frame)
 render_chart(frame)
-render_kpis(summary)
-render_scenario(summary)
