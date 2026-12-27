@@ -38,6 +38,7 @@ DASHBOARD_CSS = """
 .market-symbol { font-weight: 700; color: #f1f5f9; overflow-wrap: anywhere; }
 .market-chip { border-radius: 999px; border: 1px solid #274458; background: #102334;
   color: #bae6fd; padding: .12rem .5rem; font-size: .73rem; font-weight: 650; }
+.market-chip-caution { border-color: #67522e; background: #2a2216; color: #fcd98c; }
 .market-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
 .market-kpi { min-width: 0; position: relative; padding: .68rem .78rem;
   background: radial-gradient(ellipse at 100% 0%, #15283e, transparent 80%), #0f172a; }
@@ -47,6 +48,11 @@ DASHBOARD_CSS = """
   font-variant-numeric: tabular-nums; line-height: 1.2; overflow-wrap: anywhere; }
 .market-up { color: #49dba1; } .market-down { color: #ff788a; }
 .market-kpi .market-note { font-size: .73rem; margin-top: .22rem; overflow-wrap: anywhere; }
+.market-model-kpis { margin: 0; }
+.market-model-kpis .market-kpi { overflow-wrap: anywhere; }
+.market-model-kpis .market-value { margin: .2rem 0 0; font-size: 1.05rem; text-wrap: balance; }
+.market-model-kpis .market-value-muted { color: #aab9cf; font-weight: 550; }
+.market-model-kpis .market-note { display: block; }
 .market-spark { width: 3.3rem; height: 1.35rem; flex-shrink: 0; }
 .market-ring { width: 1.45rem; height: 1.45rem; flex-shrink: 0; }
 .st-key-market_chart { background: #0f172a; padding: .55rem .72rem .15rem; gap: .45rem; }
@@ -189,7 +195,38 @@ def _live_input(key):
     return frame, fetched, 'Yahoo Finance · yfinance'
 
 
-def load_context():
+def render_market_provenance(summary):
+    """Show full source and bar context from the existing snapshot payload."""
+    if summary['source'] == 'yfinance':
+        fetched = datetime.fromisoformat(summary['fetched_at']).astimezone(timezone.utc)
+        source_label = 'Last successful Yahoo Finance result' if summary['cached_fallback'] else 'Yahoo Finance · yfinance'
+        details = f'Fetched {fetched:%Y-%m-%d %H:%M:%S} UTC · Feed delay unverified · Adjusted OHLC; latest bar may be incomplete'
+    else:
+        source_label = 'Uploaded CSV'
+        details = f'Historical export · Feed delay unknown · Price adjustment: {summary["adjustment"]}'
+    bar_time = datetime.fromisoformat(summary['timestamp']).astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    age_hours = summary['freshness']['age_seconds'] / 3600
+    st.html(f'<div class="market-status"><span class="market-chip">{escape(source_label)}</span>'
+            f'<span class="market-note">Last bar {bar_time}</span></div>')
+    st.caption(f'{details} · Bar timestamp age {age_hours:.1f}h (not feed delay)')
+
+
+def _symbol_status(symbol, timeframe, summary=None):
+    badge = ''
+    if summary is not None:
+        stale = summary['freshness']['flag'] == 'stale'
+        if summary['source'] == 'user_csv':
+            source = 'CSV'
+        else:
+            source = 'Cached Yahoo' if summary['cached_fallback'] else 'Yahoo'
+        freshness = 'Stale bars' if stale else 'Freshness unverified'
+        tone = ' market-chip-caution' if stale else ''
+        badge = f'<span class="market-chip{tone}">{source} · {freshness}</span>'
+    return (f'<div class="market-status"><span class="market-symbol">{escape(symbol)}</span>'
+            f'<span class="market-note">{escape(timeframe.upper())} bars</span>{badge}</div>')
+
+
+def load_context(*, compact_provenance=False):
     setup_sidebar()
     source = _choice(st.sidebar.radio, 'Data source', (LIVE, OFFLINE), 'market_source')
     ticker = _symbol_input()
@@ -207,13 +244,12 @@ def load_context():
     _, symbol, _ = key
     st.session_state.market_context = key
     st.session_state.active_ticker = symbol
-    st.html(f'<div class="market-status"><span class="market-symbol">{escape(symbol)}</span>'
-            f'<span class="market-note">{escape(timeframe.upper())} bars</span></div>')
+    status = st.empty() if compact_provenance else st
+    status.html(_symbol_status(symbol, timeframe))
     if source == LIVE:
         raw, fetched, source_label = _live_input(key)
         adjustment = raw.attrs['adjustment']
         rows = [{'Timestamp': stamp.isoformat(), **bar} for stamp, bar in zip(raw.index, raw.to_dict('records'))]
-        details = f'Fetched {fetched:%Y-%m-%d %H:%M:%S} UTC · Feed delay unverified · Adjusted OHLC; latest bar may be incomplete'
     else:
         upload = st.sidebar.file_uploader(f'Read-only OHLCV CSV for {symbol}', type=['csv'],
                                           key=f'csv:{source}:{symbol}:{timeframe}')
@@ -228,8 +264,6 @@ def load_context():
             st.error(f'Invalid CSV: {exc}')
             st.stop()
         raw = DataLoader.to_frame(rows)
-        source_label = 'Uploaded CSV'
-        details = f'Historical export · Feed delay unknown · Price adjustment: {adjustment}'
     try:
         summary = snapshot(rows, symbol, timeframe, adjustment=adjustment)
     except (ValueError, KeyError, TypeError) as exc:
@@ -240,12 +274,10 @@ def load_context():
         summary['fetched_at'] = fetched.isoformat()
         summary['cached_fallback'] = source_label.startswith('Last successful')
         summary['warnings'][0] = 'Yahoo Finance bars are research data, not verified real-time quotes or executable setups.'
-    bar_time = raw.index[-1].strftime('%Y-%m-%d %H:%M UTC')
-    age_hours = summary['freshness']['age_seconds'] / 3600
-    details += f' · Bar timestamp age {age_hours:.1f}h (not feed delay)'
-    st.html(f'<div class="market-status"><span class="market-chip">{escape(source_label)}</span>'
-            f'<span class="market-note">Last bar {bar_time}</span></div>')
-    st.caption(details)
+    if compact_provenance:
+        status.html(_symbol_status(symbol, timeframe, summary))
+    else:
+        render_market_provenance(summary)
     return rows, DataLoader.get_technical_indicators(raw), summary, adjustment
 
 
