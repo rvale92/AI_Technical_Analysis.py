@@ -1,4 +1,4 @@
-import streamlit as st
+import runpy
+from pathlib import Path
 
-st.title("AI Technical Analysis")
-st.write("Welcome to the AI Technical Analysis Platform!")
+runpy.run_path(str(Path(__file__).with_name("Home.py")), run_name="__main__")
