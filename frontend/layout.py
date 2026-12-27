@@ -59,6 +59,7 @@ DASHBOARD_CSS = """
 .st-key-market_chart h3 { padding: .2rem 0; }
 .st-key-market_chart [data-testid="stHorizontalBlock"] { align-items: center; gap: .5rem; }
 .st-key-market_presets [data-testid="stHorizontalBlock"] { gap: .5rem; }
+.st-key-market_interval { max-width: 16rem; }
 .st-key-market_navigation [data-testid="stPageLink-NavLink"] { border-radius: .65rem;
   background: #0f172a; border: 1px solid #25334a; color: #e0f2fe;
   font-weight: 650; min-height: 2.75rem; padding-inline: .7rem; }
@@ -112,11 +113,11 @@ def setup_sidebar():
 
 
 @st.cache_data(ttl=120, max_entries=32, show_spinner=False)
-def _yahoo_bars(key):
+def _yahoo_bars(key, period):
     mode, symbol, timeframe = key
     if mode != LIVE:
         raise ValueError('Yahoo Finance is only available in Live mode')
-    frame = DataLoader.get_market_data(symbol, period=LIVE_PERIODS[timeframe],
+    frame = DataLoader.get_market_data(symbol, period=period,
                                        interval=timeframe, allow_network=True)
     if frame is None or frame.empty:
         raise NoMarketBars(f'No OHLCV bars returned for {symbol}')
@@ -172,26 +173,27 @@ def _symbol_input():
     return custom if custom.strip() else state.market_preset or ''
 
 
-def _live_input(key):
+def _live_input(key, period):
     _, symbol, _ = key
+    fallback_key = (key, period)
     if st.sidebar.button('Refresh Yahoo data', use_container_width=True):
-        _yahoo_bars.clear(key)
+        _yahoo_bars.clear(key, period)
     try:
-        frame, fetched = _yahoo_bars(key)
+        frame, fetched = _yahoo_bars(key, period)
     except NoMarketBars:
-        st.session_state.get('market_fallback', {}).pop(key, None)
+        st.session_state.get('market_fallback', {}).pop(fallback_key, None)
         st.caption(f'No OHLCV bars returned for {symbol}. Retry or switch to Offline CSV upload.')
         st.stop()
     except Exception as exc:
         logging.getLogger(__name__).warning('Yahoo fetch failed (%s)', type(exc).__name__)
-        last = st.session_state.get('market_fallback', {}).get(key)
+        last = st.session_state.get('market_fallback', {}).get(fallback_key)
         if last is None:
             st.caption(f'No OHLCV bars returned for {symbol}. Retry or switch to Offline CSV upload.')
             st.stop()
         st.caption('Yahoo Finance unavailable. Showing the last successful result from this session, not a new quote.')
         return last[0], last[1], 'Last successful Yahoo Finance result'
-    # Keep a bounded, one-entry fallback, scoped by mode, ticker and interval.
-    st.session_state.market_fallback = {key: (frame, fetched)}
+    # Keep a one-entry fallback scoped by source, ticker, interval and lookback.
+    st.session_state.market_fallback = {fallback_key: (frame, fetched)}
     return frame, fetched, 'Yahoo Finance · yfinance'
 
 
@@ -203,7 +205,8 @@ def render_market_provenance(summary):
         details = f'Fetched {fetched:%Y-%m-%d %H:%M:%S} UTC · Feed delay unverified · Adjusted OHLC; latest bar may be incomplete'
     else:
         source_label = 'Uploaded CSV'
-        details = f'Historical export · Feed delay unknown · Price adjustment: {summary["adjustment"]}'
+        details = (f'Historical export · {summary["timeframe"]} inferred from timestamp spacing (not verified) '
+                   f'· Feed delay unknown · Price adjustment: {summary["adjustment"]}')
     bar_time = datetime.fromisoformat(summary['timestamp']).astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     age_hours = summary['freshness']['age_seconds'] / 3600
     st.html(f'<div class="market-status"><span class="market-chip">{escape(source_label)}</span>'
@@ -222,18 +225,37 @@ def _symbol_status(symbol, timeframe, summary=None):
         freshness = 'Stale bars' if stale else 'Freshness unverified'
         tone = ' market-chip-caution' if stale else ''
         badge = f'<span class="market-chip{tone}">{source} · {freshness}</span>'
+    interval = f'{timeframe} bars' if timeframe else 'Interval from CSV'
+    if summary is not None and summary['source'] == 'user_csv':
+        interval += ' (inferred)'
     return (f'<div class="market-status"><span class="market-symbol">{escape(symbol)}</span>'
-            f'<span class="market-note">{escape(timeframe.upper())} bars</span>{badge}</div>')
+            f'<span class="market-note">{escape(interval)}</span>{badge}</div>')
 
 
-def load_context(*, compact_provenance=False):
+def _csv_interval(index):
+    """Infer nominal cadence from the shortest observed gap, not the live widget."""
+    gaps = [(end - start).total_seconds() for start, end in zip(index, index[1:])]
+    if gaps:
+        shortest = min(gaps)
+        for interval, seconds in INTERVALS.items():
+            # Allow a one-hour UTC shift for daily or weekly session timestamps.
+            tolerance = 3600 if interval in ('1d', '1wk') else 0
+            if abs(shortest - seconds) <= tolerance:
+                # A single short anomaly in a longer export isn't evidence of intraday cadence.
+                if seconds < INTERVALS['1d'] and len(gaps) > 1 and gaps.count(shortest) < 2:
+                    break
+                return interval
+    raise ValueError('Could not infer a supported bar interval. Upload an OHLCV export with at least two consecutive bars.')
+
+
+def load_context(*, compact_provenance=False, inline_interval=False):
     setup_sidebar()
     source = _choice(st.sidebar.radio, 'Data source', (LIVE, OFFLINE), 'market_source')
     ticker = _symbol_input()
-    intervals = tuple(LIVE_PERIODS) if source == LIVE else ('1d', *[i for i in INTERVALS if i != '1d'])
-    interval_key = 'market_live_interval' if source == LIVE else 'market_csv_interval'
-    timeframe = _choice(st.sidebar.selectbox, 'Bar interval', intervals, interval_key,
-                        format_func=str.upper)
+    timeframe = '1d'  # Provisional context for an empty upload; never displayed as CSV cadence.
+    if source == LIVE:
+        controls = st.container(key='market_interval') if inline_interval else st.sidebar
+        timeframe = _choice(controls.selectbox, 'Bar interval', tuple(LIVE_PERIODS), 'market_live_interval')
     st.session_state.market_context = None
     st.session_state.active_ticker = None
     try:
@@ -244,15 +266,16 @@ def load_context(*, compact_provenance=False):
     _, symbol, _ = key
     st.session_state.market_context = key
     st.session_state.active_ticker = symbol
-    status = st.empty() if compact_provenance else st
-    status.html(_symbol_status(symbol, timeframe))
+    replace_status = compact_provenance or source == OFFLINE
+    status = st.empty() if replace_status else st
+    status.html(_symbol_status(symbol, timeframe if source == LIVE else None))
     if source == LIVE:
-        raw, fetched, source_label = _live_input(key)
+        raw, fetched, source_label = _live_input(key, LIVE_PERIODS[timeframe])
         adjustment = raw.attrs['adjustment']
         rows = [{'Timestamp': stamp.isoformat(), **bar} for stamp, bar in zip(raw.index, raw.to_dict('records'))]
     else:
         upload = st.sidebar.file_uploader(f'Read-only OHLCV CSV for {symbol}', type=['csv'],
-                                          key=f'csv:{source}:{symbol}:{timeframe}')
+                                          key=f'csv:{source}:{symbol}')
         adjustment = st.sidebar.selectbox('Price adjustment', ['unknown', 'raw', 'split_adjusted', 'total_return_adjusted'])
         st.sidebar.caption('Timestamp with UTC offset, Open, High, Low, Close, Volume. No market requests in this mode.')
         if upload is None:
@@ -264,6 +287,12 @@ def load_context(*, compact_provenance=False):
             st.error(f'Invalid CSV: {exc}')
             st.stop()
         raw = DataLoader.to_frame(rows)
+        try:
+            timeframe = _csv_interval(raw.index)
+        except ValueError as exc:
+            st.warning(str(exc))
+            st.stop()
+        st.session_state.market_context = market_cache_key(source, symbol, timeframe)
     try:
         summary = snapshot(rows, symbol, timeframe, adjustment=adjustment)
     except (ValueError, KeyError, TypeError) as exc:
@@ -274,9 +303,9 @@ def load_context(*, compact_provenance=False):
         summary['fetched_at'] = fetched.isoformat()
         summary['cached_fallback'] = source_label.startswith('Last successful')
         summary['warnings'][0] = 'Yahoo Finance bars are research data, not verified real-time quotes or executable setups.'
-    if compact_provenance:
+    if replace_status:
         status.html(_symbol_status(symbol, timeframe, summary))
-    else:
+    if not compact_provenance:
         render_market_provenance(summary)
     return rows, DataLoader.get_technical_indicators(raw), summary, adjustment
 

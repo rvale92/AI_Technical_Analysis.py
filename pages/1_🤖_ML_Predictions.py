@@ -4,7 +4,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from backend.ml_predictor import MLPredictor
-from frontend.layout import load_context, render_chart, render_kpis, render_market_provenance, setup_page
+from frontend.layout import INTERVALS, LIVE_PERIODS, load_context, render_chart, render_kpis, render_market_provenance, setup_page
 
 
 SCENARIO_LABELS = {
@@ -32,6 +32,18 @@ def feature_value(feature, value):
     return f'{value:.2f}{unit}'
 
 
+def horizon_equivalent(horizon, timeframe):
+    if timeframe == '1d':
+        return f'≈ {horizon} trading {"day" if horizon == 1 else "days"}'
+    if timeframe == '1wk':
+        return f'≈ {horizon} {"week" if horizon == 1 else "weeks"}'
+    minutes = horizon * INTERVALS[timeframe] // 60
+    if minutes >= 60 and minutes % 60 == 0:
+        hours = minutes // 60
+        return f'≈ {hours} {"hour" if hours == 1 else "hours"}'
+    return f'≈ {minutes} {"minute" if minutes == 1 else "minutes"}'
+
+
 def render_model_summary(result):
     validation = result['validation']
     accuracy, baseline = validation['accuracy'], validation['majority_baseline_accuracy']
@@ -47,7 +59,7 @@ def render_model_summary(result):
         ('Test accuracy', f'{accuracy:.1%}' if accuracy is not None else 'Unavailable',
          f'{validation["test_samples"]} test bars' if accuracy is not None else 'No validation score', False),
         ('Majority baseline', f'{baseline:.1%}' if baseline is not None else 'Unavailable', '', False),
-        ('Horizon', f'{horizon} {"bar" if horizon == 1 else "bars"}', '', False),
+        ('Horizon', f'{horizon} × {result["timeframe"]}', horizon_equivalent(horizon, result['timeframe']), False),
     )
     cards = []
     for label, value, note, muted in metrics:
@@ -107,15 +119,21 @@ def render_explanation(result):
 
 def main():
     setup_page('Scenario research')
-    rows, frame, summary, adjustment = load_context(compact_provenance=True)
+    rows, frame, summary, adjustment = load_context(compact_provenance=True, inline_interval=True)
+    timeframe = summary['timeframe']
+    period = LIVE_PERIODS[timeframe] if summary['source'] == 'yfinance' else None
     run = st.button('Run local walk-forward research', type='primary', use_container_width=True)
     with st.expander('Validation assumptions', expanded=False):
         horizon = st.slider('Horizon in bars (not calendar days)', 1, 30, 5)
+        st.caption(f'{horizon} × {timeframe} bars {horizon_equivalent(horizon, timeframe)} at nominal spacing. '
+                   'Market closures and missing bars can change elapsed time.')
         cols = st.columns(3)
         spread = cols[0].number_input('Full spread, round trip (bps)', min_value=0.0, value=5.0)
         slip = cols[1].number_input('Slippage per side (bps)', min_value=0.0, value=5.0)
         fees = cols[2].number_input('Fees per side (bps)', min_value=0.0, value=1.0)
         st.caption('Volatility-scaled directional labels; no future price path. All computation is local.')
+        if period:
+            st.caption(f'Requested Yahoo lookback: {period}; actual coverage may be shorter.')
         render_market_provenance(summary)
 
     # Keep results local to the button run; changing data, symbol or interval discards them.
@@ -124,11 +142,22 @@ def main():
         result = MLPredictor().predict(rows, horizon, spread_bps=spread, slippage_bps=slip,
                                        fees_bps=fees, adjustment=adjustment)
         result['ticker'] = summary['ticker']
-        result['timeframe'] = summary['timeframe']
+        result['timeframe'] = timeframe
         result['source'] = summary['source']
-        render_model_summary(result)
-        st.caption('Descriptive fit only. No calibrated probabilities, price targets, or trade signals.')
-        render_explanation(result)
+        result['requested_lookback'] = period
+        if result['validation']['folds']:
+            render_model_summary(result)
+            st.caption('Descriptive fit only. No calibrated probabilities, price targets, or trade signals.')
+            render_explanation(result)
+        else:
+            window = f'{timeframe} bars, Yahoo lookback {period}' if period else f'{timeframe} bars, uploaded CSV'
+            st.warning(f'No usable walk-forward split: {len(rows):,} bars loaded ({window}). '
+                       f'Not enough eligible bars after indicator warm-up/filtering and the {horizon}-bar label purge. '
+                       'Try a shorter horizon, a different interval, or a longer CSV history.')
+            if result['explainability'] is None:
+                render_explanation(result)
+            else:
+                st.caption('An unvalidated fitted class is available in the raw output only.')
         with st.expander('Invalidation and limitations', expanded=False):
             for label, key in (('Invalidation', 'invalidation'), ('Limitations', 'limitations')):
                 st.markdown(f'**{label}**\n\n' + '\n'.join(f'- {item}' for item in result[key]))
