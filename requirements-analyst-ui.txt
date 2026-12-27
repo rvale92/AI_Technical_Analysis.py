@@ -1,0 +1,6 @@
+# Optional UI only. Use a separate Python 3.12 virtual environment.
+# Not downloaded/resolved during the offline scaffold task.
+streamlit>=1.46,<2
+pandas==2.2.0
+numpy==1.26.4
+plotly==5.18.0

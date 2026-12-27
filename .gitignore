@@ -169,3 +169,14 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Local audit artifacts, credentials and user financial inputs
+test_permissions.txt
+.venv-analyst/
+.env.*
+!.env.example
+.streamlit/secrets.toml
+inputs/
+drafts/
+*.pem
+*.key

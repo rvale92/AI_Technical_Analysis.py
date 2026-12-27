@@ -4,34 +4,29 @@ address = "localhost"
 enableCORS = true
 enableXsrfProtection = true
 headless = true
-enableWebsocketCompression = true
-enableStaticServing = false
-maxUploadSize = 200
-maxMessageSize = 200
-baseUrlPath = ""
+maxUploadSize = 20
 
 [browser]
 gatherUsageStats = false
 serverAddress = "localhost"
 
+# Native theme tokens; requires Streamlit >=1.46. No class-hash CSS.
 [theme]
 base = "dark"
-primaryColor = "#00ADB5"
-backgroundColor = "#222831"
-secondaryBackgroundColor = "#393E46"
-textColor = "#FFFFFF"
+primaryColor = "#2DD4BF"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#152238"
+textColor = "#E2E8F0"
 font = "sans serif"
+baseRadius = "0.5rem"
 
-[logger]
-level = "info"
+[theme.sidebar]
+primaryColor = "#2DD4BF"
+backgroundColor = "#101B2D"
+secondaryBackgroundColor = "#1D2E46"
+textColor = "#CBD5E1"
+font = "sans serif"
 
 [client]
 toolbarMode = "minimal"
 showErrorDetails = true
-
-[runner]
-fastReruns = true
-
-[global]
-developmentMode = false
-showWarningOnDirectExecution = true 
