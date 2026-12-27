@@ -1,3 +1,4 @@
+import plotly.express as px
 import streamlit as st
 from frontend.layout import setup_page, load_context, render_chart, render_kpis, render_scenario
 
@@ -8,10 +9,10 @@ render_kpis(summary)
 left, right = st.columns(2)
 with left:
     st.subheader('RSI14')
-    st.line_chart(frame[['RSI']])
+    st.plotly_chart(px.line(frame, y='RSI'), use_container_width=True)
 with right:
     st.subheader('MACD / signal')
-    st.line_chart(frame[['MACD','Signal_Line']])
+    st.plotly_chart(px.line(frame, y=['MACD', 'Signal_Line']), use_container_width=True)
 render_scenario(summary)
 with st.expander('Deterministic snapshot / provenance'):
     st.json(summary)
